@@ -1,6 +1,7 @@
 const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
 const controlToggle = document.getElementById("controlToggle");
+const cursorToggle = document.getElementById("cursorToggle");
 const extId = document.getElementById("extId");
 const bridgePort = document.getElementById("bridgePort");
 const attachedCount = document.getElementById("attachedCount");
@@ -18,6 +19,7 @@ function renderState(state) {
       : "已连接 · 已暂停"
     : "未连接到 Native Host";
   controlToggle.checked = Boolean(state.controlEnabled);
+  cursorToggle.checked = state.showCursor !== false;
   extId.textContent = state.extensionId || "-";
   bridgePort.textContent = state.bridgePort ? `127.0.0.1:${state.bridgePort}` : "-";
   attachedCount.textContent = String(state.attachedTabs?.length || 0);
@@ -62,6 +64,13 @@ function refresh() {
 controlToggle.addEventListener("change", () => {
   chrome.runtime.sendMessage(
     { type: "popup:setEnabled", enabled: controlToggle.checked },
+    refresh
+  );
+});
+
+cursorToggle.addEventListener("change", () => {
+  chrome.runtime.sendMessage(
+    { type: "popup:setCursor", enabled: cursorToggle.checked },
     refresh
   );
 });

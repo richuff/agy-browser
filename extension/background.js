@@ -8,16 +8,21 @@ let reconnectTimer = null;
 let reconnectDelayMs = 1000;
 let bridgeMeta = { port: null, connectedAt: null, lastError: null };
 let controlEnabled = true;
+let showCursor = true;
 const attachedTabs = new Set();
 const actionLogs = [];
 
-chrome.storage.local.get({ controlEnabled: true }, (data) => {
+chrome.storage.local.get({ controlEnabled: true, showCursor: true }, (data) => {
   controlEnabled = Boolean(data.controlEnabled);
+  showCursor = Boolean(data.showCursor);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.controlEnabled) {
     controlEnabled = Boolean(changes.controlEnabled.newValue);
+  }
+  if (area === "local" && changes.showCursor) {
+    showCursor = Boolean(changes.showCursor.newValue);
   }
 });
 
@@ -119,6 +124,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       extensionId: chrome.runtime.id,
       hostName: HOST_NAME,
       controlEnabled,
+      showCursor,
       bridgePort: bridgeMeta.port,
       connectedAt: bridgeMeta.connectedAt,
       lastError: bridgeMeta.lastError,
@@ -146,6 +152,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.storage.local.set({ controlEnabled });
     addLog("toggle", true, controlEnabled ? "AI control enabled" : "AI control paused");
     sendResponse({ controlEnabled });
+    return true;
+  }
+  if (msg?.type === "popup:setCursor") {
+    showCursor = Boolean(msg.enabled);
+    chrome.storage.local.set({ showCursor });
+    addLog("cursor", true, showCursor ? "Virtual cursor on" : "Virtual cursor off");
+    if (!showCursor) {
+      void clearCursorAllTabs();
+    }
+    sendResponse({ showCursor });
     return true;
   }
   if (msg?.type === "popup:detachAll") {
@@ -291,6 +307,210 @@ async function execInTab(tabId, func, args = []) {
   return results[0].result;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function clearCursorAllTabs() {
+  try {
+    const tabs = await chrome.tabs.query({});
+    for (const tab of tabs) {
+      if (!tab.id || !tab.url || /^(chrome|edge|chrome-extension|about):/i.test(tab.url)) continue;
+      chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            clearTimeout(window.__agyCursorTimer);
+            document.getElementById("__agy_cursor_overlay")?.remove();
+          },
+        })
+        .catch(() => {});
+    }
+  } catch {}
+}
+
+async function showVisualCursor(tabId, opts = {}) {
+  if (!showCursor) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [
+        {
+          x: typeof opts.x === "number" ? opts.x : null,
+          y: typeof opts.y === "number" ? opts.y : null,
+          rect: opts.rect || null,
+          label: opts.label ? String(opts.label).slice(0, 42) : "",
+          kind: opts.kind || "move",
+          ripple: Boolean(opts.ripple),
+          durationMs: Number(opts.durationMs) || 3200,
+        },
+      ],
+      func: (o) => {
+        if (!document.body && !document.documentElement) return;
+        const STYLE_ID = "__agy_cursor_style";
+        const OVERLAY_ID = "__agy_cursor_overlay";
+        if (!document.getElementById(STYLE_ID)) {
+          const style = document.createElement("style");
+          style.id = STYLE_ID;
+          style.textContent = `
+            #${OVERLAY_ID} {
+              position: fixed;
+              inset: 0;
+              pointer-events: none;
+              z-index: 2147483647;
+              overflow: hidden;
+              opacity: 1;
+              transition: opacity 0.35s ease;
+            }
+            #${OVERLAY_ID} .agy-box {
+              position: fixed;
+              border: 2px solid rgba(37, 99, 235, 0.85);
+              background: rgba(59, 130, 246, 0.12);
+              border-radius: 6px;
+              box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
+              transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+              pointer-events: none;
+            }
+            #${OVERLAY_ID} .agy-ptr {
+              position: fixed;
+              left: 0;
+              top: 0;
+              width: 28px;
+              height: 28px;
+              transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+              filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.38));
+              will-change: transform;
+              pointer-events: none;
+            }
+            #${OVERLAY_ID} .agy-badge {
+              position: fixed;
+              left: 0;
+              top: 0;
+              padding: 3px 8px;
+              border-radius: 999px;
+              background: linear-gradient(135deg, #2563eb, #7c3aed);
+              color: #fff;
+              font: 600 11px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+              letter-spacing: 0.01em;
+              white-space: nowrap;
+              max-width: 240px;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+              transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+              pointer-events: none;
+            }
+            #${OVERLAY_ID} .agy-ripple {
+              position: fixed;
+              width: 14px;
+              height: 14px;
+              margin-left: -7px;
+              margin-top: -7px;
+              border-radius: 50%;
+              border: 2.5px solid #2563eb;
+              background: rgba(59, 130, 246, 0.28);
+              animation: agyCursorRipple 0.55s ease-out forwards;
+              pointer-events: none;
+            }
+            @keyframes agyCursorRipple {
+              0% { transform: scale(0.6); opacity: 0.95; }
+              100% { transform: scale(3.4); opacity: 0; }
+            }
+          `;
+          (document.head || document.documentElement).appendChild(style);
+        }
+
+        let overlay = document.getElementById(OVERLAY_ID);
+        if (!overlay) {
+          overlay = document.createElement("div");
+          overlay.id = OVERLAY_ID;
+          overlay.innerHTML = `
+            <div class="agy-box" style="opacity:0"></div>
+            <div class="agy-ptr">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <linearGradient id="agyCursorGrad" x1="2" y1="2" x2="22" y2="24" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#3b82f6"/>
+                    <stop offset="100%" stop-color="#7c3aed"/>
+                  </linearGradient>
+                </defs>
+                <path d="M3.5 2.5L23 12.2L13.8 14.6L11.1 24L3.5 2.5Z" fill="url(#agyCursorGrad)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="agy-badge" style="opacity:0"></div>
+          `;
+          document.documentElement.appendChild(overlay);
+        }
+
+        const ptr = overlay.querySelector(".agy-ptr");
+        const box = overlay.querySelector(".agy-box");
+        const badge = overlay.querySelector(".agy-badge");
+
+        const prev = window.__agyCursorPos || {
+          x: Math.round(window.innerWidth * 0.5),
+          y: Math.round(window.innerHeight * 0.5),
+        };
+        const targetX = o.x !== null ? o.x : prev.x;
+        const targetY = o.y !== null ? o.y : prev.y;
+
+        // First render starts from previous position for smooth glide
+        if (!overlay.dataset.init) {
+          ptr.style.transition = "none";
+          badge.style.transition = "none";
+          ptr.style.transform = `translate3d(${prev.x - 3}px, ${prev.y - 2}px, 0)`;
+          badge.style.transform = `translate3d(${prev.x + 18}px, ${prev.y + 18}px, 0)`;
+          ptr.getBoundingClientRect();
+          ptr.style.transition = "";
+          badge.style.transition = "";
+          overlay.dataset.init = "1";
+        }
+
+        overlay.style.opacity = "1";
+        ptr.style.transform = `translate3d(${targetX - 3}px, ${targetY - 2}px, 0)`;
+        window.__agyCursorPos = { x: targetX, y: targetY };
+
+        if (o.rect && o.rect.w > 0 && o.rect.h > 0) {
+          const pad = 4;
+          box.style.left = `${Math.max(0, o.rect.left - pad)}px`;
+          box.style.top = `${Math.max(0, o.rect.top - pad)}px`;
+          box.style.width = `${o.rect.w + pad * 2}px`;
+          box.style.height = `${o.rect.h + pad * 2}px`;
+          box.style.opacity = "1";
+        } else {
+          box.style.opacity = "0";
+        }
+
+        if (o.label) {
+          badge.textContent = o.label;
+          const bx = targetX + 20 > window.innerWidth - 180 ? Math.max(8, targetX - 160) : targetX + 20;
+          const by = targetY + 22 > window.innerHeight - 36 ? Math.max(8, targetY - 32) : targetY + 22;
+          badge.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
+          badge.style.opacity = "1";
+        } else {
+          badge.style.opacity = "0";
+        }
+
+        if (o.ripple) {
+          const rip = document.createElement("div");
+          rip.className = "agy-ripple";
+          rip.style.left = `${targetX}px`;
+          rip.style.top = `${targetY}px`;
+          overlay.appendChild(rip);
+          setTimeout(() => rip.remove(), 600);
+        }
+
+        clearTimeout(window.__agyCursorTimer);
+        window.__agyCursorTimer = setTimeout(() => {
+          const el = document.getElementById(OVERLAY_ID);
+          if (el) el.style.opacity = "0";
+        }, o.durationMs);
+      },
+    });
+  } catch {
+    // Ignore cursor injection failures on restricted pages (chrome://, PDF, etc.)
+  }
+}
+
 async function dispatchAction(action, params) {
   switch (action) {
     case "status": {
@@ -301,6 +521,7 @@ async function dispatchAction(action, params) {
       return {
         connected: Boolean(nativePort),
         controlEnabled,
+        showCursor,
         extensionId: chrome.runtime.id,
         version: chrome.runtime.getManifest().version,
         bridgePort: bridgeMeta.port,
@@ -456,6 +677,8 @@ async function dispatchAction(action, params) {
       const mode = params.mode || "dom";
 
       if (mode === "cdp" && typeof params.x === "number" && typeof params.y === "number") {
+        await showVisualCursor(tab.id, { x: params.x, y: params.y, label: "Click", kind: "click", ripple: true });
+        await sleep(240);
         await sendCdp(tab.id, "Input.dispatchMouseEvent", {
           type: "mousePressed",
           x: params.x,
@@ -479,7 +702,7 @@ async function dispatchAction(action, params) {
 
       const targetInfo = await execInTab(
         tab.id,
-        (ref, selector, x, y, shouldClick) => {
+        (ref, selector, x, y) => {
           let el = null;
           if (ref) el = document.querySelector(`[data-agy-ref="${CSS.escape(ref)}"]`);
           else if (selector) el = document.querySelector(selector);
@@ -487,24 +710,37 @@ async function dispatchAction(action, params) {
           if (!el) return { found: false };
           el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
           const rect = el.getBoundingClientRect();
-          if (shouldClick) {
-            el.focus?.();
-            el.click();
-          }
           return {
             found: true,
             tag: el.tagName.toLowerCase(),
-            label: (el.getAttribute("aria-label") || el.innerText || "").trim().slice(0, 80),
+            label: (el.getAttribute("aria-label") || el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80),
             x: Math.round(rect.left + rect.width / 2),
             y: Math.round(rect.top + rect.height / 2),
+            rect: {
+              left: Math.round(rect.left),
+              top: Math.round(rect.top),
+              w: Math.round(rect.width),
+              h: Math.round(rect.height),
+            },
           };
         },
-        [params.ref || null, params.selector || null, params.x ?? null, params.y ?? null, mode !== "cdp"]
+        [params.ref || null, params.selector || null, params.x ?? null, params.y ?? null]
       );
 
       if (!targetInfo.found) {
         throw new Error(`Target not found (ref=${params.ref || ""}, selector=${params.selector || ""}).`);
       }
+
+      const cursorLabel = targetInfo.label ? `Click · ${targetInfo.label}` : `Click <${targetInfo.tag}>`;
+      await showVisualCursor(tab.id, {
+        x: targetInfo.x,
+        y: targetInfo.y,
+        rect: targetInfo.rect,
+        label: cursorLabel,
+        kind: "click",
+        ripple: true,
+      });
+      await sleep(showCursor ? 280 : 0);
 
       if (mode === "cdp") {
         await sendCdp(tab.id, "Input.dispatchMouseEvent", {
@@ -521,8 +757,24 @@ async function dispatchAction(action, params) {
           button: "left",
           clickCount: 1,
         });
+      } else {
+        await execInTab(
+          tab.id,
+          (ref, selector, x, y) => {
+            let el = null;
+            if (ref) el = document.querySelector(`[data-agy-ref="${CSS.escape(ref)}"]`);
+            else if (selector) el = document.querySelector(selector);
+            else el = document.elementFromPoint(x, y);
+            if (!el) return false;
+            el.focus?.();
+            el.click();
+            return true;
+          },
+          [params.ref || null, params.selector || null, params.x ?? null, params.y ?? null]
+        );
       }
-      return { clicked: true, mode, ...targetInfo };
+      const { rect: _rect, ...cleanInfo } = targetInfo;
+      return { clicked: true, mode, ...cleanInfo };
     }
 
     case "type": {
@@ -572,7 +824,19 @@ async function dispatchAction(action, params) {
               else el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
             }
           }
-          return { found: true, tag: el.tagName.toLowerCase() };
+          return {
+            found: true,
+            tag: el.tagName.toLowerCase(),
+            label: (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.tagName).slice(0, 40),
+            x: Math.round(el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2),
+            y: Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2),
+            rect: {
+              left: Math.round(el.getBoundingClientRect().left),
+              top: Math.round(el.getBoundingClientRect().top),
+              w: Math.round(el.getBoundingClientRect().width),
+              h: Math.round(el.getBoundingClientRect().height),
+            },
+          };
         },
         [params.ref || null, params.selector || null, params.text, clear, mode !== "cdp", submit]
       );
@@ -580,6 +844,15 @@ async function dispatchAction(action, params) {
       if (!focusRes.found) {
         throw new Error(`Input target not found (ref=${params.ref || ""}, selector=${params.selector || ""}).`);
       }
+
+      await showVisualCursor(tab.id, {
+        x: focusRes.x,
+        y: focusRes.y,
+        rect: focusRes.rect,
+        label: `Type · ${params.text.slice(0, 20)}${params.text.length > 20 ? "…" : ""}`,
+        kind: "type",
+        ripple: false,
+      });
 
       if (mode === "cdp") {
         await sendCdp(tab.id, "Input.insertText", { text: params.text });
@@ -605,6 +878,7 @@ async function dispatchAction(action, params) {
     case "press_key": {
       const tab = await resolveTab(params.tabId);
       if (!params.key) throw new Error("Missing required parameter: key");
+      await showVisualCursor(tab.id, { label: `Key · ${params.key}`, kind: "key", durationMs: 2200 });
       const info = normalizeKey(params.key);
       await sendCdp(tab.id, "Input.dispatchKeyEvent", {
         type: "keyDown",
@@ -652,6 +926,11 @@ async function dispatchAction(action, params) {
         [direction, amount, params.ref || null, params.selector || null]
       );
       if (!res.found) throw new Error("Scroll target not found.");
+      await showVisualCursor(tab.id, {
+        label: params.ref ? `Scroll · ${params.ref}` : params.selector ? "Scroll to element" : `Scroll ${direction}`,
+        kind: "scroll",
+        durationMs: 1800,
+      });
       return res;
     }
 

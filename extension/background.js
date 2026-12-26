@@ -7,14 +7,20 @@ let nativePort = null;
 let reconnectTimer = null;
 let reconnectDelayMs = 1000;
 let bridgeMeta = { port: null, connectedAt: null, lastError: null };
+const TAB_GROUP_TITLE = "Agy";
+const TAB_GROUP_COLOR = "blue";
+
 let controlEnabled = true;
 let showCursor = true;
+let useTabGroup = true;
 const attachedTabs = new Set();
+const agyGroupByWindow = new Map();
 const actionLogs = [];
 
-chrome.storage.local.get({ controlEnabled: true, showCursor: true }, (data) => {
+chrome.storage.local.get({ controlEnabled: true, showCursor: true, useTabGroup: true }, (data) => {
   controlEnabled = Boolean(data.controlEnabled);
   showCursor = Boolean(data.showCursor);
+  useTabGroup = Boolean(data.useTabGroup);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -24,7 +30,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.showCursor) {
     showCursor = Boolean(changes.showCursor.newValue);
   }
+  if (area === "local" && changes.useTabGroup) {
+    useTabGroup = Boolean(changes.useTabGroup.newValue);
+  }
 });
+
+if (chrome.tabGroups?.onRemoved) {
+  chrome.tabGroups.onRemoved.addListener((group) => {
+    for (const [winId, gid] of agyGroupByWindow.entries()) {
+      if (gid === group.id) agyGroupByWindow.delete(winId);
+    }
+  });
+}
 
 chrome.debugger.onDetach.addListener((source) => {
   if (source && typeof source.tabId === "number") {
@@ -125,6 +142,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       hostName: HOST_NAME,
       controlEnabled,
       showCursor,
+      useTabGroup,
       bridgePort: bridgeMeta.port,
       connectedAt: bridgeMeta.connectedAt,
       lastError: bridgeMeta.lastError,
@@ -162,6 +180,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       void clearCursorAllTabs();
     }
     sendResponse({ showCursor });
+    return true;
+  }
+  if (msg?.type === "popup:setTabGroup") {
+    useTabGroup = Boolean(msg.enabled);
+    chrome.storage.local.set({ useTabGroup });
+    addLog("tabGroup", true, useTabGroup ? "Tab group on" : "Tab group off");
+    sendResponse({ useTabGroup });
     return true;
   }
   if (msg?.type === "popup:detachAll") {
@@ -261,11 +286,52 @@ function summarizeTab(tab) {
     id: tab.id,
     windowId: tab.windowId,
     index: tab.index,
+    groupId: typeof tab.groupId === "number" && tab.groupId >= 0 ? tab.groupId : undefined,
     title: tab.title || "",
     url: tab.url || "",
     active: Boolean(tab.active),
     status: tab.status || "",
   };
+}
+
+async function ensureTabInGroup(tab) {
+  if (!chrome.tabs?.group || !chrome.tabGroups?.update) return tab;
+  try {
+    let groupId = agyGroupByWindow.get(tab.windowId);
+    if (typeof groupId === "number") {
+      try {
+        const existing = await chrome.tabGroups.get(groupId);
+        if (existing.windowId !== tab.windowId) {
+          agyGroupByWindow.delete(tab.windowId);
+          groupId = undefined;
+        }
+      } catch {
+        agyGroupByWindow.delete(tab.windowId);
+        groupId = undefined;
+      }
+    }
+    if (typeof groupId !== "number" && chrome.tabGroups.query) {
+      const groups = await chrome.tabGroups.query({ windowId: tab.windowId, title: TAB_GROUP_TITLE });
+      if (groups.length > 0) {
+        groupId = groups[0].id;
+        agyGroupByWindow.set(tab.windowId, groupId);
+      }
+    }
+    if (typeof groupId === "number") {
+      await chrome.tabs.group({ groupId, tabIds: [tab.id] });
+    } else {
+      groupId = await chrome.tabs.group({ tabIds: [tab.id] });
+      await chrome.tabGroups.update(groupId, {
+        title: TAB_GROUP_TITLE,
+        color: TAB_GROUP_COLOR,
+        collapsed: false,
+      });
+      agyGroupByWindow.set(tab.windowId, groupId);
+    }
+    return await chrome.tabs.get(tab.id);
+  } catch {
+    return tab;
+  }
 }
 
 function normalizeKey(key) {
@@ -522,6 +588,7 @@ async function dispatchAction(action, params) {
         connected: Boolean(nativePort),
         controlEnabled,
         showCursor,
+        useTabGroup,
         extensionId: chrome.runtime.id,
         version: chrome.runtime.getManifest().version,
         bridgePort: bridgeMeta.port,
@@ -537,7 +604,11 @@ async function dispatchAction(action, params) {
 
     case "new_tab": {
       const url = params.url || "about:blank";
-      const tab = await chrome.tabs.create({ url, active: params.active !== false });
+      let tab = await chrome.tabs.create({ url, active: params.active !== false });
+      const shouldGroup = typeof params.grouped === "boolean" ? params.grouped : useTabGroup;
+      if (shouldGroup) {
+        tab = await ensureTabInGroup(tab);
+      }
       if (params.waitForLoad && url !== "about:blank") {
         return { tab: summarizeTab(await waitForTabComplete(tab.id, params.timeoutMs || 15000)) };
       }

@@ -2,6 +2,7 @@ const statusDot = document.getElementById("statusDot");
 const statusText = document.getElementById("statusText");
 const controlToggle = document.getElementById("controlToggle");
 const cursorToggle = document.getElementById("cursorToggle");
+const tabGroupToggle = document.getElementById("tabGroupToggle");
 const extId = document.getElementById("extId");
 const bridgePort = document.getElementById("bridgePort");
 const attachedCount = document.getElementById("attachedCount");
@@ -20,6 +21,7 @@ function renderState(state) {
     : "未连接到 Native Host";
   controlToggle.checked = Boolean(state.controlEnabled);
   cursorToggle.checked = state.showCursor !== false;
+  tabGroupToggle.checked = state.useTabGroup !== false;
   extId.textContent = state.extensionId || "-";
   bridgePort.textContent = state.bridgePort ? `127.0.0.1:${state.bridgePort}` : "-";
   attachedCount.textContent = String(state.attachedTabs?.length || 0);
@@ -71,6 +73,13 @@ controlToggle.addEventListener("change", () => {
 cursorToggle.addEventListener("change", () => {
   chrome.runtime.sendMessage(
     { type: "popup:setCursor", enabled: cursorToggle.checked },
+    refresh
+  );
+});
+
+tabGroupToggle.addEventListener("change", () => {
+  chrome.runtime.sendMessage(
+    { type: "popup:setTabGroup", enabled: tabGroupToggle.checked },
     refresh
   );
 });

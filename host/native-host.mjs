@@ -47,6 +47,16 @@ function safeTokenEqual(provided, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
+function isProcessAlive(pid) {
+  if (typeof pid !== "number" || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
 function writeJsonAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
@@ -72,6 +82,40 @@ export function startNativeHost({
   let extensionInfo = null;
   let server = null;
   let closed = false;
+  let actualPort = null;
+  let bridgeWatchTimer = null;
+
+  const writeBridgeRecord = () => {
+    if (closed || !actualPort) return;
+    writeJsonAtomic(bridgeFile, {
+      port: actualPort,
+      token,
+      pid: process.pid,
+      startedAt: Date.now(),
+    });
+  };
+
+  const ensureBridgeRegistered = () => {
+    if (closed || !actualPort) return;
+    try {
+      if (!fs.existsSync(bridgeFile)) {
+        writeBridgeRecord();
+        log(`Restored missing bridge.json on 127.0.0.1:${actualPort}`);
+        return;
+      }
+      const current = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+      if (current.pid === process.pid && current.token === token) return;
+      if (!isProcessAlive(current.pid)) {
+        writeBridgeRecord();
+        log(`Reclaimed stale bridge.json from dead pid ${current.pid} -> 127.0.0.1:${actualPort}`);
+      }
+    } catch {
+      try {
+        writeBridgeRecord();
+        log(`Rewrote unreadable bridge.json on 127.0.0.1:${actualPort}`);
+      } catch {}
+    }
+  };
 
   const sendToExtension = (msg) => {
     if (closed) return false;
@@ -82,6 +126,10 @@ export function startNativeHost({
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    if (bridgeWatchTimer) {
+      clearInterval(bridgeWatchTimer);
+      bridgeWatchTimer = null;
+    }
     for (const [id, entry] of pending) {
       clearTimeout(entry.timer);
       entry.reject(new Error("Native Messaging host disconnected."));
@@ -101,6 +149,10 @@ export function startNativeHost({
 
   const handleExtensionMessage = (msg) => {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "ping") {
+      ensureBridgeRegistered();
+      return;
+    }
     if (msg.type === "hello") {
       extensionInfo = {
         extensionId: msg.extensionId || null,
@@ -108,6 +160,7 @@ export function startNativeHost({
         controlEnabled: Boolean(msg.controlEnabled),
         connectedAt: Date.now(),
       };
+      ensureBridgeRegistered();
       log(`Extension connected: ${extensionInfo.extensionId} v${extensionInfo.version}`);
       return;
     }
@@ -199,13 +252,10 @@ export function startNativeHost({
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
-      const actualPort = addr.port;
-      writeJsonAtomic(bridgeFile, {
-        port: actualPort,
-        token,
-        pid: process.pid,
-        startedAt: Date.now(),
-      });
+      actualPort = addr.port;
+      writeBridgeRecord();
+      bridgeWatchTimer = setInterval(ensureBridgeRegistered, 15000);
+      bridgeWatchTimer.unref?.();
       sendToExtension({ type: "ready", port: actualPort });
       log(`Bridge listening on 127.0.0.1:${actualPort}`);
       resolve({ port: actualPort, token, bridgeFile, close: cleanup });

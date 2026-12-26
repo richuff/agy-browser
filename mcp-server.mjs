@@ -6,7 +6,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "agy-browser";
-const SERVER_VERSION = "1.0.0";
+const SERVER_VERSION = "1.3.0";
 const DEFAULT_STATE_DIR = path.join(os.homedir(), ".gemini", "agy-browser");
 const SCREENSHOT_DIR = path.join(DEFAULT_STATE_DIR, "screenshots");
 
@@ -23,12 +23,13 @@ const TOOLS = [
   },
   {
     name: "browser_new_tab",
-    description: "Open a new tab in the user's Chrome browser.",
+    description: "Open a new tab in the user's Chrome browser (defaults to silent background mode inside the Agy tab group).",
     inputSchema: {
       type: "object",
       properties: {
         url: { type: "string", description: "URL to open (default about:blank)." },
-        active: { type: "boolean", description: "Focus the new tab (default true)." },
+        active: { type: "boolean", description: "Bring the new tab to the foreground (default false for silent background operation)." },
+        grouped: { type: "boolean", description: "Override whether to place the tab into the Agy tab group." },
         waitForLoad: { type: "boolean", description: "Wait until page status is complete (default false)." },
       },
       additionalProperties: false,
@@ -50,11 +51,12 @@ const TOOLS = [
   },
   {
     name: "browser_switch_tab",
-    description: "Activate and focus a Chrome tab by tabId.",
+    description: "Switch to a Chrome tab by tabId without stealing OS window focus unless focusWindow=true.",
     inputSchema: {
       type: "object",
       properties: {
         tabId: { type: "number", description: "Target tab ID." },
+        focusWindow: { type: "boolean", description: "Also bring the Chrome window to the OS foreground (default false)." },
       },
       required: ["tabId"],
       additionalProperties: false,
@@ -175,14 +177,15 @@ const TOOLS = [
   },
   {
     name: "browser_screenshot",
-    description: "Capture a PNG screenshot of the tab and save it to disk, returning the saved file path (never dumps huge raw base64 into context).",
+    description: "Capture a PNG screenshot of the tab and save it to disk without stealing tab focus unless activate=true.",
     inputSchema: {
       type: "object",
       properties: {
         tabId: { type: "number", description: "Optional tab ID." },
         outputPath: { type: "string", description: "Optional destination PNG path." },
-        mode: { type: "string", enum: ["tab", "cdp"], description: "Capture mode: 'tab' (default, no banner) or 'cdp' (supports fullPage)." },
+        mode: { type: "string", enum: ["tab", "cdp"], description: "Capture mode: 'tab' (active tab, no banner) or 'cdp' (background capture / fullPage)." },
         fullPage: { type: "boolean", description: "Capture beyond viewport when mode='cdp'." },
+        activate: { type: "boolean", description: "Switch to the tab before capture when mode='tab' (default false; background tabs silently use cdp)." },
       },
       additionalProperties: false,
     },

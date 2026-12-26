@@ -33,6 +33,12 @@ Use the `agy-browser_browser-bridge` MCP tools to drive the user's live Chrome b
 - `browser_screenshot` (`outputPath`, `mode: "tab"|"cdp"`, `fullPage`)
 - `browser_detach` (`tabId?`)
 
+## Silent Operation Rules (Mandatory)
+
+- **Never steal the user's mouse, keyboard, or OS window focus**: Do not click the Chrome extension toolbar icon or popup via desktop automation.
+- **Stay in the background by default**: Use `browser_new_tab` with default `active: false` (opens inside the blue `Agy` tab group) unless the user explicitly asks to bring a tab to the front. Leave `focusWindow: false` on `browser_switch_tab` and `activate: false` on `browser_screenshot`.
+- **Silent reconnect if `bridge.json` disappears**: If a multi-profile close deleted `bridge.json` while a Chrome window is still open, restart only the orphaned `native-host.mjs` Node process so the extension auto-reconnects in the background — never simulate mouse clicks on Chrome UI.
+
 ## Guardrails
 
 - Never read passwords, cookies, or tokens unless the user explicitly asks for debugging that site's auth state.

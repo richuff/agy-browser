@@ -125,8 +125,9 @@ function connectNative() {
 
 chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === KEEPALIVE_ALARM && !nativePort) {
-    connectNative();
+  if (alarm.name === KEEPALIVE_ALARM) {
+    if (!nativePort) connectNative();
+    else sendNative({ type: "ping" });
   }
 });
 
@@ -604,7 +605,7 @@ async function dispatchAction(action, params) {
 
     case "new_tab": {
       const url = params.url || "about:blank";
-      let tab = await chrome.tabs.create({ url, active: params.active !== false });
+      let tab = await chrome.tabs.create({ url, active: params.active === true });
       const shouldGroup = typeof params.grouped === "boolean" ? params.grouped : useTabGroup;
       if (shouldGroup) {
         tab = await ensureTabInGroup(tab);
@@ -629,7 +630,9 @@ async function dispatchAction(action, params) {
     case "switch_tab": {
       if (typeof params.tabId !== "number") throw new Error("Missing required parameter: tabId");
       const tab = await chrome.tabs.update(params.tabId, { active: true });
-      await chrome.windows.update(tab.windowId, { focused: true });
+      if (params.focusWindow === true) {
+        await chrome.windows.update(tab.windowId, { focused: true });
+      }
       return { tab: summarizeTab(tab) };
     }
 
@@ -1022,15 +1025,24 @@ async function dispatchAction(action, params) {
 
     case "screenshot": {
       const tab = await resolveTab(params.tabId);
-      const mode = params.mode || "tab";
-      if (mode === "cdp") {
+      const requestedMode = params.mode || "tab";
+      if (requestedMode === "cdp" || (!tab.active && params.activate !== true)) {
+        const wasAttached = attachedTabs.has(tab.id);
         const shot = await sendCdp(tab.id, "Page.captureScreenshot", {
           format: "png",
           captureBeyondViewport: Boolean(params.fullPage),
         });
+        if (!wasAttached && requestedMode !== "cdp") {
+          try {
+            await chrome.debugger.detach({ tabId: tab.id });
+          } catch {}
+          attachedTabs.delete(tab.id);
+        }
         return { tab: summarizeTab(tab), mode: "cdp", mimeType: "image/png", base64: shot.data };
       }
-      await chrome.tabs.update(tab.id, { active: true });
+      if (!tab.active && params.activate === true) {
+        await chrome.tabs.update(tab.id, { active: true });
+      }
       const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
       const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
       return { tab: summarizeTab(tab), mode: "tab", mimeType: "image/png", base64 };

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-browser",
+  "displayName": "Agy Browser Bridge",
+  "version": "1.0.0",
+  "description": "Connect Antigravity to your everyday Chrome session via a Chrome MV3 extension and Native Messaging — zero remote-debugging confirmation popups, full login state reuse, and built-in MCP + Skill support.",
+  "author": {
+    "name": "richuff",
+    "url": "https://github.com/richuff"
+  },
+  "homepage": "https://github.com/richuff/agy-browser#readme",
+  "repository": "https://github.com/richuff/agy-browser",
+  "license": "MIT",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "检查 Agy Browser 扩展是否已连接",
+    "列出我当前 Chrome 打开的所有标签页",
+    "用 agy-browser 抓取当前标签页的交互元素并帮我操作"
+  ],
+  "keywords": [
+    "browser",
+    "chrome",
+    "extension",
+    "native-messaging",
+    "mcp",
+    "automation",
+    "antigravity"
+  ]
+}

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agy Browser Bridge</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="card">
+    <header class="header">
+      <div class="brand">
+        <span class="dot" id="statusDot"></span>
+        <div>
+          <h1>Agy Browser Bridge</h1>
+          <p class="subtitle" id="statusText">Checking connection...</p>
+        </div>
+      </div>
+      <label class="switch" title="允许 / 暂停 AI 控制浏览器">
+        <input type="checkbox" id="controlToggle" checked />
+        <span class="slider"></span>
+      </label>
+    </header>
+
+    <section class="meta">
+      <div class="row">
+        <span>Extension ID</span>
+        <code id="extId">-</code>
+      </div>
+      <div class="row">
+        <span>Bridge Port</span>
+        <code id="bridgePort">-</code>
+      </div>
+      <div class="row">
+        <span>Debugger Attached</span>
+        <code id="attachedCount">0</code>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button id="reconnectBtn" class="btn primary">重连 Bridge</button>
+      <button id="detachBtn" class="btn">解除调试栏</button>
+    </div>
+
+    <div class="error" id="errorBox" hidden></div>
+
+    <section class="logs">
+      <div class="logs-title">最近活动</div>
+      <ul id="logList"></ul>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

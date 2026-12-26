@@ -1,0 +1,20 @@
+{
+  "name": "agy-browser",
+  "version": "1.0.0",
+  "description": "Popup-free Chrome MV3 extension + Native Messaging bridge + zero-dependency MCP server and Skill for Google Antigravity.",
+  "type": "module",
+  "license": "MIT",
+  "author": "richuff",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/richuff/agy-browser.git"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "icons": "node scripts/generate-icons.mjs",
+    "test": "node --test tests/bridge.test.mjs",
+    "check": "node --check mcp-server.mjs && node --check host/native-host.mjs && node --check extension/background.js && node --check extension/popup.js && node --check scripts/generate-icons.mjs"
+  }
+}

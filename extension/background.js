@@ -416,39 +416,55 @@ async function showVisualCursor(tabId, opts = {}) {
       ],
       func: (o) => {
         if (!document.body && !document.documentElement) return;
-        const STYLE_ID = "__agy_cursor_style";
         const OVERLAY_ID = "__agy_cursor_overlay";
         const SVG_NS = "http://www.w3.org/2000/svg";
         const POS_KEY = "__agy_cursor_pos";
 
-        if (!document.getElementById(STYLE_ID)) {
+        let host = document.getElementById(OVERLAY_ID);
+        let shadow = host?.shadowRoot || null;
+        if (!host) {
+          host = document.createElement("div");
+          host.id = OVERLAY_ID;
+          host.style.cssText =
+            "all:initial;position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483647;overflow:hidden;display:block;opacity:1;";
+          shadow = host.attachShadow({ mode: "open" });
           const style = document.createElement("style");
-          style.id = STYLE_ID;
           style.textContent = `
-            #${OVERLAY_ID} {
-              position: fixed;
-              inset: 0;
-              pointer-events: none;
-              z-index: 2147483647;
-              overflow: hidden;
-              opacity: 1;
-            }
-            #${OVERLAY_ID} .agy-trail-svg {
+            :host {
+              all: initial;
               position: fixed;
               inset: 0;
               width: 100vw;
               height: 100vh;
               pointer-events: none;
+              z-index: 2147483647;
+              overflow: hidden;
+              display: block;
+            }
+            * {
+              box-sizing: border-box;
+              margin: 0;
+              padding: 0;
+            }
+            .agy-trail-svg {
+              position: fixed;
+              inset: 0;
+              width: 100vw;
+              height: 100vh;
+              display: block;
+              margin: 0;
+              opacity: 1;
+              pointer-events: none;
               overflow: visible;
             }
-            #${OVERLAY_ID} .agy-trail-group {
+            .agy-trail-group {
               transition: opacity 0.65s ease;
               opacity: 1;
             }
-            #${OVERLAY_ID} .agy-trail-group.fade {
+            .agy-trail-group.fade {
               opacity: 0;
             }
-            #${OVERLAY_ID} .agy-box {
+            .agy-box {
               position: fixed;
               border: 2px solid rgba(37, 99, 235, 0.85);
               background: rgba(59, 130, 246, 0.12);
@@ -457,7 +473,7 @@ async function showVisualCursor(tabId, opts = {}) {
               transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
               pointer-events: none;
             }
-            #${OVERLAY_ID} .agy-ptr {
+            .agy-ptr {
               position: fixed;
               left: 0;
               top: 0;
@@ -470,19 +486,22 @@ async function showVisualCursor(tabId, opts = {}) {
               opacity: 1;
               transition: opacity 0.25s ease;
             }
-            #${OVERLAY_ID} .agy-ptr svg {
+            .agy-ptr svg {
               display: block;
               width: 28px;
               height: 28px;
+              margin: 0;
+              opacity: 1;
               filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.45));
             }
-            #${OVERLAY_ID} .agy-ptr.idle {
-              opacity: 0.9;
+            .agy-ptr.idle {
+              opacity: 0.92;
             }
-            #${OVERLAY_ID} .agy-badge {
+            .agy-badge {
               position: fixed;
               left: 0;
               top: 0;
+              z-index: 4;
               padding: 3px 8px;
               border-radius: 999px;
               background: linear-gradient(135deg, #2563eb, #7c3aed);
@@ -497,8 +516,9 @@ async function showVisualCursor(tabId, opts = {}) {
               transition: opacity 0.3s ease;
               pointer-events: none;
             }
-            #${OVERLAY_ID} .agy-ripple {
+            .agy-ripple {
               position: fixed;
+              z-index: 2;
               width: 14px;
               height: 14px;
               margin-left: -7px;
@@ -514,23 +534,9 @@ async function showVisualCursor(tabId, opts = {}) {
               100% { transform: scale(3.4); opacity: 0; }
             }
           `;
-          (document.head || document.documentElement).appendChild(style);
-        }
-
-        let overlay = document.getElementById(OVERLAY_ID);
-        if (!overlay) {
-          overlay = document.createElement("div");
-          overlay.id = OVERLAY_ID;
-          overlay.innerHTML = `
-            <svg class="agy-trail-svg" xmlns="${SVG_NS}">
-              <defs>
-                <linearGradient id="agyTrailGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.35"/>
-                  <stop offset="60%" stop-color="#3b82f6" stop-opacity="0.88"/>
-                  <stop offset="100%" stop-color="#7c3aed" stop-opacity="1"/>
-                </linearGradient>
-              </defs>
-            </svg>
+          const root = document.createElement("div");
+          root.innerHTML = `
+            <svg class="agy-trail-svg" xmlns="${SVG_NS}"></svg>
             <div class="agy-box" style="opacity:0"></div>
             <div class="agy-ptr idle">
               <svg viewBox="0 0 28 28" width="28" height="28" xmlns="${SVG_NS}">
@@ -540,13 +546,16 @@ async function showVisualCursor(tabId, opts = {}) {
             </div>
             <div class="agy-badge" style="opacity:0"></div>
           `;
-          document.documentElement.appendChild(overlay);
+          shadow.appendChild(style);
+          shadow.appendChild(root);
+          document.documentElement.appendChild(host);
         }
 
-        const svg = overlay.querySelector(".agy-trail-svg");
-        const ptr = overlay.querySelector(".agy-ptr");
-        const box = overlay.querySelector(".agy-box");
-        const badge = overlay.querySelector(".agy-badge");
+        const svg = shadow.querySelector(".agy-trail-svg");
+        const ptr = shadow.querySelector(".agy-ptr");
+        const box = shadow.querySelector(".agy-box");
+        const badge = shadow.querySelector(".agy-badge");
+        const overlay = host;
 
         const loadPos = () => {
           if (window.__agyCursorPos) return window.__agyCursorPos;
@@ -582,7 +591,7 @@ async function showVisualCursor(tabId, opts = {}) {
           rip.className = "agy-ripple";
           rip.style.left = `${x}px`;
           rip.style.top = `${y}px`;
-          overlay.appendChild(rip);
+          overlay.shadowRoot.appendChild(rip);
           setTimeout(() => rip.remove(), 600);
         };
 
@@ -710,11 +719,11 @@ async function showVisualCursor(tabId, opts = {}) {
         // Only fade highlight box and action badge; keep the cursor pointer permanently visible!
         clearTimeout(window.__agyCursorTimer);
         window.__agyCursorTimer = setTimeout(() => {
-          const curOverlay = document.getElementById(OVERLAY_ID);
-          if (!curOverlay) return;
-          const b = curOverlay.querySelector(".agy-box");
-          const bg = curOverlay.querySelector(".agy-badge");
-          const p = curOverlay.querySelector(".agy-ptr");
+          const sr = document.getElementById(OVERLAY_ID)?.shadowRoot;
+          if (!sr) return;
+          const b = sr.querySelector(".agy-box");
+          const bg = sr.querySelector(".agy-badge");
+          const p = sr.querySelector(".agy-ptr");
           if (b) b.style.opacity = "0";
           if (bg) bg.style.opacity = "0";
           if (p) p.classList.add("idle");

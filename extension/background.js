@@ -463,15 +463,21 @@ async function showVisualCursor(tabId, opts = {}) {
               top: 0;
               width: 28px;
               height: 28px;
-              filter: drop-shadow(0 3px 8px rgba(37, 99, 235, 0.45));
+              display: block;
+              z-index: 3;
               will-change: transform;
               pointer-events: none;
-              opacity: 0.96;
+              opacity: 1;
               transition: opacity 0.25s ease;
             }
+            #${OVERLAY_ID} .agy-ptr svg {
+              display: block;
+              width: 28px;
+              height: 28px;
+              filter: drop-shadow(0 2px 5px rgba(15, 23, 42, 0.45));
+            }
             #${OVERLAY_ID} .agy-ptr.idle {
-              opacity: 0.86;
-              filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.35));
+              opacity: 0.9;
             }
             #${OVERLAY_ID} .agy-badge {
               position: fixed;
@@ -527,14 +533,9 @@ async function showVisualCursor(tabId, opts = {}) {
             </svg>
             <div class="agy-box" style="opacity:0"></div>
             <div class="agy-ptr idle">
-              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" xmlns="${SVG_NS}">
-                <defs>
-                  <linearGradient id="agyCursorGrad" x1="2" y1="2" x2="22" y2="24" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stop-color="#3b82f6"/>
-                    <stop offset="100%" stop-color="#7c3aed"/>
-                  </linearGradient>
-                </defs>
-                <path d="M3.5 2.5L23 12.2L13.8 14.6L11.1 24L3.5 2.5Z" fill="url(#agyCursorGrad)" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+              <svg viewBox="0 0 28 28" width="28" height="28" xmlns="${SVG_NS}">
+                <path d="M3 2L24 12.5L14.2 15.2L11.2 25L3 2Z" fill="#4f46e5" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/>
+                <circle cx="5.2" cy="4.2" r="1.4" fill="#e0e7ff"/>
               </svg>
             </div>
             <div class="agy-badge" style="opacity:0"></div>
@@ -659,7 +660,8 @@ async function showVisualCursor(tabId, opts = {}) {
           const trailPath = document.createElementNS(SVG_NS, "path");
           trailPath.setAttribute("d", dStr);
           trailPath.setAttribute("fill", "none");
-          trailPath.setAttribute("stroke", "url(#agyTrailGrad)");
+          trailPath.setAttribute("stroke", "#4f46e5");
+          trailPath.setAttribute("stroke-opacity", "0.85");
           trailPath.setAttribute("stroke-width", "2.6");
           trailPath.setAttribute("stroke-linecap", "round");
           trailPath.setAttribute("stroke-dasharray", "6 4");

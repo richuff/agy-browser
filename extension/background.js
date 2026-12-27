@@ -446,24 +446,6 @@ async function showVisualCursor(tabId, opts = {}) {
               margin: 0;
               padding: 0;
             }
-            .agy-trail-svg {
-              position: fixed;
-              inset: 0;
-              width: 100vw;
-              height: 100vh;
-              display: block;
-              margin: 0;
-              opacity: 1;
-              pointer-events: none;
-              overflow: visible;
-            }
-            .agy-trail-group {
-              transition: opacity 0.65s ease;
-              opacity: 1;
-            }
-            .agy-trail-group.fade {
-              opacity: 0;
-            }
             .agy-box {
               position: fixed;
               border: 2px solid rgba(37, 99, 235, 0.85);
@@ -536,7 +518,6 @@ async function showVisualCursor(tabId, opts = {}) {
           `;
           const root = document.createElement("div");
           root.innerHTML = `
-            <svg class="agy-trail-svg" xmlns="${SVG_NS}"></svg>
             <div class="agy-box" style="opacity:0"></div>
             <div class="agy-ptr idle">
               <svg viewBox="0 0 28 28" width="28" height="28" xmlns="${SVG_NS}">
@@ -551,7 +532,6 @@ async function showVisualCursor(tabId, opts = {}) {
           document.documentElement.appendChild(host);
         }
 
-        const svg = shadow.querySelector(".agy-trail-svg");
         const ptr = shadow.querySelector(".agy-ptr");
         const box = shadow.querySelector(".agy-box");
         const badge = shadow.querySelector(".agy-badge");
@@ -636,53 +616,12 @@ async function showVisualCursor(tabId, opts = {}) {
         cancelAnimationFrame(window.__agyCursorRaf);
 
         if (dist > 8 && o.moveMs > 0) {
-          // Slight natural curve control point perpendicular to travel vector
-          const bend = Math.min(72, Math.max(14, dist * 0.16)) * (dx >= 0 ? -1 : 1);
+          // Slight natural curve so cursor movement feels fluid (no visible line drawn)
+          const bend = Math.min(72, Math.max(14, dist * 0.14)) * (dx >= 0 ? -1 : 1);
           const nx = -dy / dist;
           const ny = dx / dist;
           const cx = (prev.x + targetX) * 0.5 + nx * bend;
           const cy = (prev.y + targetY) * 0.5 + ny * bend;
-
-          // Trim older trails if too many accumulate quickly
-          while (svg.querySelectorAll(".agy-trail-group").length >= 4) {
-            svg.querySelector(".agy-trail-group")?.remove();
-          }
-
-          const g = document.createElementNS(SVG_NS, "g");
-          g.setAttribute("class", "agy-trail-group");
-
-          const startDot = document.createElementNS(SVG_NS, "circle");
-          startDot.setAttribute("cx", String(prev.x));
-          startDot.setAttribute("cy", String(prev.y));
-          startDot.setAttribute("r", "4");
-          startDot.setAttribute("fill", "#60a5fa");
-          startDot.setAttribute("opacity", "0.75");
-
-          const glowPath = document.createElementNS(SVG_NS, "path");
-          const dStr = `M ${prev.x.toFixed(1)} ${prev.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
-          glowPath.setAttribute("d", dStr);
-          glowPath.setAttribute("fill", "none");
-          glowPath.setAttribute("stroke", "rgba(96, 165, 250, 0.28)");
-          glowPath.setAttribute("stroke-width", "7");
-          glowPath.setAttribute("stroke-linecap", "round");
-
-          const trailPath = document.createElementNS(SVG_NS, "path");
-          trailPath.setAttribute("d", dStr);
-          trailPath.setAttribute("fill", "none");
-          trailPath.setAttribute("stroke", "#4f46e5");
-          trailPath.setAttribute("stroke-opacity", "0.85");
-          trailPath.setAttribute("stroke-width", "2.6");
-          trailPath.setAttribute("stroke-linecap", "round");
-          trailPath.setAttribute("stroke-dasharray", "6 4");
-
-          g.appendChild(startDot);
-          g.appendChild(glowPath);
-          g.appendChild(trailPath);
-          svg.appendChild(g);
-
-          const totalLen = glowPath.getTotalLength();
-          glowPath.style.strokeDasharray = `${totalLen}`;
-          glowPath.style.strokeDashoffset = `${totalLen}`;
 
           const startTime = performance.now();
           const step = (now) => {
@@ -694,18 +633,12 @@ async function showVisualCursor(tabId, opts = {}) {
 
             ptr.style.transform = `translate3d(${curX - 3}px, ${curY - 2}px, 0)`;
             placeBadgeAt(curX, curY);
-            glowPath.style.strokeDashoffset = `${totalLen * (1 - t)}`;
 
             if (rawT < 1) {
               window.__agyCursorRaf = requestAnimationFrame(step);
             } else {
               savePos({ x: targetX, y: targetY });
               if (o.ripple) spawnRipple(targetX, targetY);
-              // Keep trail briefly so the movement path is clearly visible, then fade only the trail
-              setTimeout(() => {
-                g.classList.add("fade");
-                setTimeout(() => g.remove(), 700);
-              }, 1600);
             }
           };
           window.__agyCursorRaf = requestAnimationFrame(step);

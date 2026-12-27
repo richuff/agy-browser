@@ -6,7 +6,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const SERVER_NAME = "agy-browser";
-const SERVER_VERSION = "1.4.0";
+const SERVER_VERSION = "1.4.1";
 const DEFAULT_STATE_DIR = path.join(os.homedir(), ".gemini", "agy-browser");
 const SCREENSHOT_DIR = path.join(DEFAULT_STATE_DIR, "screenshots");
 

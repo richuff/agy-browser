@@ -388,6 +388,7 @@ async function clearCursorAllTabs() {
           target: { tabId: tab.id },
           func: () => {
             clearTimeout(window.__agyCursorTimer);
+            cancelAnimationFrame(window.__agyCursorRaf);
             document.getElementById("__agy_cursor_overlay")?.remove();
           },
         })
@@ -409,13 +410,17 @@ async function showVisualCursor(tabId, opts = {}) {
           label: opts.label ? String(opts.label).slice(0, 42) : "",
           kind: opts.kind || "move",
           ripple: Boolean(opts.ripple),
-          durationMs: Number(opts.durationMs) || 3200,
+          durationMs: Number(opts.durationMs) || 2200,
+          moveMs: Number(opts.moveMs) || 340,
         },
       ],
       func: (o) => {
         if (!document.body && !document.documentElement) return;
         const STYLE_ID = "__agy_cursor_style";
         const OVERLAY_ID = "__agy_cursor_overlay";
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        const POS_KEY = "__agy_cursor_pos";
+
         if (!document.getElementById(STYLE_ID)) {
           const style = document.createElement("style");
           style.id = STYLE_ID;
@@ -427,7 +432,21 @@ async function showVisualCursor(tabId, opts = {}) {
               z-index: 2147483647;
               overflow: hidden;
               opacity: 1;
-              transition: opacity 0.35s ease;
+            }
+            #${OVERLAY_ID} .agy-trail-svg {
+              position: fixed;
+              inset: 0;
+              width: 100vw;
+              height: 100vh;
+              pointer-events: none;
+              overflow: visible;
+            }
+            #${OVERLAY_ID} .agy-trail-group {
+              transition: opacity 0.65s ease;
+              opacity: 1;
+            }
+            #${OVERLAY_ID} .agy-trail-group.fade {
+              opacity: 0;
             }
             #${OVERLAY_ID} .agy-box {
               position: fixed;
@@ -435,7 +454,7 @@ async function showVisualCursor(tabId, opts = {}) {
               background: rgba(59, 130, 246, 0.12);
               border-radius: 6px;
               box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.18);
-              transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+              transition: all 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.35s ease;
               pointer-events: none;
             }
             #${OVERLAY_ID} .agy-ptr {
@@ -444,10 +463,15 @@ async function showVisualCursor(tabId, opts = {}) {
               top: 0;
               width: 28px;
               height: 28px;
-              transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
-              filter: drop-shadow(0 3px 6px rgba(15, 23, 42, 0.38));
+              filter: drop-shadow(0 3px 8px rgba(37, 99, 235, 0.45));
               will-change: transform;
               pointer-events: none;
+              opacity: 0.96;
+              transition: opacity 0.25s ease;
+            }
+            #${OVERLAY_ID} .agy-ptr.idle {
+              opacity: 0.86;
+              filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.35));
             }
             #${OVERLAY_ID} .agy-badge {
               position: fixed;
@@ -464,7 +488,7 @@ async function showVisualCursor(tabId, opts = {}) {
               overflow: hidden;
               text-overflow: ellipsis;
               box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
-              transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+              transition: opacity 0.3s ease;
               pointer-events: none;
             }
             #${OVERLAY_ID} .agy-ripple {
@@ -492,9 +516,18 @@ async function showVisualCursor(tabId, opts = {}) {
           overlay = document.createElement("div");
           overlay.id = OVERLAY_ID;
           overlay.innerHTML = `
+            <svg class="agy-trail-svg" xmlns="${SVG_NS}">
+              <defs>
+                <linearGradient id="agyTrailGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.35"/>
+                  <stop offset="60%" stop-color="#3b82f6" stop-opacity="0.88"/>
+                  <stop offset="100%" stop-color="#7c3aed" stop-opacity="1"/>
+                </linearGradient>
+              </defs>
+            </svg>
             <div class="agy-box" style="opacity:0"></div>
-            <div class="agy-ptr">
-              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <div class="agy-ptr idle">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none" xmlns="${SVG_NS}">
                 <defs>
                   <linearGradient id="agyCursorGrad" x1="2" y1="2" x2="22" y2="24" gradientUnits="userSpaceOnUse">
                     <stop offset="0%" stop-color="#3b82f6"/>
@@ -509,32 +542,64 @@ async function showVisualCursor(tabId, opts = {}) {
           document.documentElement.appendChild(overlay);
         }
 
+        const svg = overlay.querySelector(".agy-trail-svg");
         const ptr = overlay.querySelector(".agy-ptr");
         const box = overlay.querySelector(".agy-box");
         const badge = overlay.querySelector(".agy-badge");
 
-        const prev = window.__agyCursorPos || {
-          x: Math.round(window.innerWidth * 0.5),
-          y: Math.round(window.innerHeight * 0.5),
+        const loadPos = () => {
+          if (window.__agyCursorPos) return window.__agyCursorPos;
+          try {
+            const raw = sessionStorage.getItem(POS_KEY);
+            if (raw) {
+              const p = JSON.parse(raw);
+              if (typeof p.x === "number" && typeof p.y === "number") return p;
+            }
+          } catch {}
+          return { x: Math.round(window.innerWidth * 0.5), y: Math.round(window.innerHeight * 0.45) };
         };
-        const targetX = o.x !== null ? o.x : prev.x;
-        const targetY = o.y !== null ? o.y : prev.y;
 
-        // First render starts from previous position for smooth glide
-        if (!overlay.dataset.init) {
-          ptr.style.transition = "none";
-          badge.style.transition = "none";
-          ptr.style.transform = `translate3d(${prev.x - 3}px, ${prev.y - 2}px, 0)`;
-          badge.style.transform = `translate3d(${prev.x + 18}px, ${prev.y + 18}px, 0)`;
-          ptr.getBoundingClientRect();
-          ptr.style.transition = "";
-          badge.style.transition = "";
-          overlay.dataset.init = "1";
+        const savePos = (pos) => {
+          window.__agyCursorPos = pos;
+          try {
+            sessionStorage.setItem(POS_KEY, JSON.stringify(pos));
+          } catch {}
+        };
+
+        const placeBadgeAt = (x, y) => {
+          const bx = x + 20 > window.innerWidth - 190 ? Math.max(8, x - 165) : x + 20;
+          const by = y + 22 > window.innerHeight - 36 ? Math.max(8, y - 32) : y + 22;
+          badge.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
+        };
+
+        const prev = loadPos();
+        const targetX = o.x !== null ? Math.max(4, Math.min(window.innerWidth - 4, o.x)) : prev.x;
+        const targetY = o.y !== null ? Math.max(4, Math.min(window.innerHeight - 4, o.y)) : prev.y;
+
+        const spawnRipple = (x, y) => {
+          const rip = document.createElement("div");
+          rip.className = "agy-ripple";
+          rip.style.left = `${x}px`;
+          rip.style.top = `${y}px`;
+          overlay.appendChild(rip);
+          setTimeout(() => rip.remove(), 600);
+        };
+
+        // Ensure pointer stays visible permanently
+        overlay.style.opacity = "1";
+        if (o.kind === "idle") {
+          if (!overlay.dataset.init) {
+            ptr.style.transform = `translate3d(${prev.x - 3}px, ${prev.y - 2}px, 0)`;
+            placeBadgeAt(prev.x, prev.y);
+            overlay.dataset.init = "1";
+          }
+          ptr.classList.add("idle");
+          savePos(prev);
+          return;
         }
 
-        overlay.style.opacity = "1";
-        ptr.style.transform = `translate3d(${targetX - 3}px, ${targetY - 2}px, 0)`;
-        window.__agyCursorPos = { x: targetX, y: targetY };
+        ptr.classList.remove("idle");
+        overlay.dataset.init = "1";
 
         if (o.rect && o.rect.w > 0 && o.rect.h > 0) {
           const pad = 4;
@@ -549,27 +614,108 @@ async function showVisualCursor(tabId, opts = {}) {
 
         if (o.label) {
           badge.textContent = o.label;
-          const bx = targetX + 20 > window.innerWidth - 180 ? Math.max(8, targetX - 160) : targetX + 20;
-          const by = targetY + 22 > window.innerHeight - 36 ? Math.max(8, targetY - 32) : targetY + 22;
-          badge.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
           badge.style.opacity = "1";
         } else {
           badge.style.opacity = "0";
         }
 
-        if (o.ripple) {
-          const rip = document.createElement("div");
-          rip.className = "agy-ripple";
-          rip.style.left = `${targetX}px`;
-          rip.style.top = `${targetY}px`;
-          overlay.appendChild(rip);
-          setTimeout(() => rip.remove(), 600);
+        const dx = targetX - prev.x;
+        const dy = targetY - prev.y;
+        const dist = Math.hypot(dx, dy);
+
+        cancelAnimationFrame(window.__agyCursorRaf);
+
+        if (dist > 8 && o.moveMs > 0) {
+          // Slight natural curve control point perpendicular to travel vector
+          const bend = Math.min(72, Math.max(14, dist * 0.16)) * (dx >= 0 ? -1 : 1);
+          const nx = -dy / dist;
+          const ny = dx / dist;
+          const cx = (prev.x + targetX) * 0.5 + nx * bend;
+          const cy = (prev.y + targetY) * 0.5 + ny * bend;
+
+          // Trim older trails if too many accumulate quickly
+          while (svg.querySelectorAll(".agy-trail-group").length >= 4) {
+            svg.querySelector(".agy-trail-group")?.remove();
+          }
+
+          const g = document.createElementNS(SVG_NS, "g");
+          g.setAttribute("class", "agy-trail-group");
+
+          const startDot = document.createElementNS(SVG_NS, "circle");
+          startDot.setAttribute("cx", String(prev.x));
+          startDot.setAttribute("cy", String(prev.y));
+          startDot.setAttribute("r", "4");
+          startDot.setAttribute("fill", "#60a5fa");
+          startDot.setAttribute("opacity", "0.75");
+
+          const glowPath = document.createElementNS(SVG_NS, "path");
+          const dStr = `M ${prev.x.toFixed(1)} ${prev.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${targetX.toFixed(1)} ${targetY.toFixed(1)}`;
+          glowPath.setAttribute("d", dStr);
+          glowPath.setAttribute("fill", "none");
+          glowPath.setAttribute("stroke", "rgba(96, 165, 250, 0.28)");
+          glowPath.setAttribute("stroke-width", "7");
+          glowPath.setAttribute("stroke-linecap", "round");
+
+          const trailPath = document.createElementNS(SVG_NS, "path");
+          trailPath.setAttribute("d", dStr);
+          trailPath.setAttribute("fill", "none");
+          trailPath.setAttribute("stroke", "url(#agyTrailGrad)");
+          trailPath.setAttribute("stroke-width", "2.6");
+          trailPath.setAttribute("stroke-linecap", "round");
+          trailPath.setAttribute("stroke-dasharray", "6 4");
+
+          g.appendChild(startDot);
+          g.appendChild(glowPath);
+          g.appendChild(trailPath);
+          svg.appendChild(g);
+
+          const totalLen = glowPath.getTotalLength();
+          glowPath.style.strokeDasharray = `${totalLen}`;
+          glowPath.style.strokeDashoffset = `${totalLen}`;
+
+          const startTime = performance.now();
+          const step = (now) => {
+            const rawT = Math.min(1, (now - startTime) / o.moveMs);
+            const t = 1 - Math.pow(1 - rawT, 3); // easeOutCubic
+            const omt = 1 - t;
+            const curX = omt * omt * prev.x + 2 * omt * t * cx + t * t * targetX;
+            const curY = omt * omt * prev.y + 2 * omt * t * cy + t * t * targetY;
+
+            ptr.style.transform = `translate3d(${curX - 3}px, ${curY - 2}px, 0)`;
+            placeBadgeAt(curX, curY);
+            glowPath.style.strokeDashoffset = `${totalLen * (1 - t)}`;
+
+            if (rawT < 1) {
+              window.__agyCursorRaf = requestAnimationFrame(step);
+            } else {
+              savePos({ x: targetX, y: targetY });
+              if (o.ripple) spawnRipple(targetX, targetY);
+              // Keep trail briefly so the movement path is clearly visible, then fade only the trail
+              setTimeout(() => {
+                g.classList.add("fade");
+                setTimeout(() => g.remove(), 700);
+              }, 1600);
+            }
+          };
+          window.__agyCursorRaf = requestAnimationFrame(step);
+        } else {
+          ptr.style.transform = `translate3d(${targetX - 3}px, ${targetY - 2}px, 0)`;
+          placeBadgeAt(targetX, targetY);
+          savePos({ x: targetX, y: targetY });
+          if (o.ripple) spawnRipple(targetX, targetY);
         }
 
+        // Only fade highlight box and action badge; keep the cursor pointer permanently visible!
         clearTimeout(window.__agyCursorTimer);
         window.__agyCursorTimer = setTimeout(() => {
-          const el = document.getElementById(OVERLAY_ID);
-          if (el) el.style.opacity = "0";
+          const curOverlay = document.getElementById(OVERLAY_ID);
+          if (!curOverlay) return;
+          const b = curOverlay.querySelector(".agy-box");
+          const bg = curOverlay.querySelector(".agy-badge");
+          const p = curOverlay.querySelector(".agy-ptr");
+          if (b) b.style.opacity = "0";
+          if (bg) bg.style.opacity = "0";
+          if (p) p.classList.add("idle");
         }, o.durationMs);
       },
     });
@@ -611,7 +757,9 @@ async function dispatchAction(action, params) {
         tab = await ensureTabInGroup(tab);
       }
       if (params.waitForLoad && url !== "about:blank") {
-        return { tab: summarizeTab(await waitForTabComplete(tab.id, params.timeoutMs || 15000)) };
+        const loaded = await waitForTabComplete(tab.id, params.timeoutMs || 15000);
+        await showVisualCursor(tab.id, { kind: "idle" });
+        return { tab: summarizeTab(loaded) };
       }
       return { tab: summarizeTab(tab) };
     }
@@ -622,6 +770,7 @@ async function dispatchAction(action, params) {
       await chrome.tabs.update(tab.id, { url: params.url });
       if (params.waitForLoad !== false) {
         const loaded = await waitForTabComplete(tab.id, params.timeoutMs || 15000);
+        await showVisualCursor(tab.id, { kind: "idle" });
         return { tab: summarizeTab(loaded) };
       }
       return { tab: summarizeTab(await chrome.tabs.get(tab.id)) };
@@ -751,8 +900,8 @@ async function dispatchAction(action, params) {
       const mode = params.mode || "dom";
 
       if (mode === "cdp" && typeof params.x === "number" && typeof params.y === "number") {
-        await showVisualCursor(tab.id, { x: params.x, y: params.y, label: "Click", kind: "click", ripple: true });
-        await sleep(240);
+        await showVisualCursor(tab.id, { x: params.x, y: params.y, label: "Click", kind: "click", ripple: true, moveMs: 340 });
+        await sleep(showCursor ? 380 : 0);
         await sendCdp(tab.id, "Input.dispatchMouseEvent", {
           type: "mousePressed",
           x: params.x,
@@ -813,8 +962,9 @@ async function dispatchAction(action, params) {
         label: cursorLabel,
         kind: "click",
         ripple: true,
+        moveMs: 340,
       });
-      await sleep(showCursor ? 280 : 0);
+      await sleep(showCursor ? 380 : 0);
 
       if (mode === "cdp") {
         await sendCdp(tab.id, "Input.dispatchMouseEvent", {

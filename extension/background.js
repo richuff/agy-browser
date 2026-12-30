@@ -9,18 +9,103 @@ let reconnectDelayMs = 1000;
 let bridgeMeta = { port: null, connectedAt: null, lastError: null };
 const TAB_GROUP_TITLE = "Agy";
 const TAB_GROUP_COLOR = "blue";
+const SESSION_GROUP_KEY = "agyGroupIdsByWindow";
+const SESSION_PRIMARY_GROUP_KEY = "agyPrimaryGroupId";
 
 let controlEnabled = true;
 let showCursor = true;
 let useTabGroup = true;
 const attachedTabs = new Set();
 const agyGroupByWindow = new Map();
+let preferredAgyGroupId = null;
+let tabGroupLock = Promise.resolve();
 const actionLogs = [];
 
-chrome.storage.local.get({ controlEnabled: true, showCursor: true, useTabGroup: true }, (data) => {
-  controlEnabled = Boolean(data.controlEnabled);
-  showCursor = Boolean(data.showCursor);
-  useTabGroup = Boolean(data.useTabGroup);
+function isAgyGroup(group) {
+  return Boolean(
+    group &&
+      typeof group.id === "number" &&
+      group.id >= 0 &&
+      typeof group.title === "string" &&
+      group.title.trim().toLowerCase() === TAB_GROUP_TITLE.toLowerCase()
+  );
+}
+
+function withTabGroupLock(fn) {
+  const next = tabGroupLock.then(fn, fn);
+  tabGroupLock = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+async function persistGroupCache() {
+  if (!chrome.storage?.session?.set) return;
+  try {
+    await chrome.storage.session.set({
+      [SESSION_GROUP_KEY]: Object.fromEntries(agyGroupByWindow.entries()),
+      [SESSION_PRIMARY_GROUP_KEY]: preferredAgyGroupId,
+    });
+  } catch {}
+}
+
+async function hydrateGroupCache() {
+  if (!chrome.storage?.session?.get) return;
+  try {
+    const data = await chrome.storage.session.get([SESSION_GROUP_KEY, SESSION_PRIMARY_GROUP_KEY]);
+    if (typeof data?.[SESSION_PRIMARY_GROUP_KEY] === "number" && preferredAgyGroupId === null) {
+      preferredAgyGroupId = data[SESSION_PRIMARY_GROUP_KEY];
+    }
+    const saved = data?.[SESSION_GROUP_KEY];
+    if (saved && typeof saved === "object") {
+      for (const [winIdStr, gid] of Object.entries(saved)) {
+        const winId = Number(winIdStr);
+        if (Number.isInteger(winId) && typeof gid === "number" && !agyGroupByWindow.has(winId)) {
+          agyGroupByWindow.set(winId, gid);
+        }
+      }
+    }
+  } catch {}
+}
+
+function recordAgyGroup(windowId, groupId) {
+  if (typeof windowId === "number" && typeof groupId === "number") {
+    for (const [winId, gid] of agyGroupByWindow.entries()) {
+      if (gid === groupId && winId !== windowId) {
+        agyGroupByWindow.delete(winId);
+      }
+    }
+    agyGroupByWindow.set(windowId, groupId);
+    preferredAgyGroupId = groupId;
+    void persistGroupCache();
+  }
+}
+
+function removeCachedAgyGroup(groupId) {
+  let changed = false;
+  for (const [winId, gid] of agyGroupByWindow.entries()) {
+    if (gid === groupId) {
+      agyGroupByWindow.delete(winId);
+      changed = true;
+    }
+  }
+  if (preferredAgyGroupId === groupId) {
+    preferredAgyGroupId = null;
+    changed = true;
+  }
+  if (changed) void persistGroupCache();
+}
+
+const settingsReady = new Promise((resolve) => {
+  chrome.storage.local.get({ controlEnabled: true, showCursor: true, useTabGroup: true }, (data) => {
+    if (data) {
+      controlEnabled = Boolean(data.controlEnabled);
+      showCursor = Boolean(data.showCursor);
+      useTabGroup = Boolean(data.useTabGroup);
+    }
+    resolve();
+  });
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -37,8 +122,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 if (chrome.tabGroups?.onRemoved) {
   chrome.tabGroups.onRemoved.addListener((group) => {
-    for (const [winId, gid] of agyGroupByWindow.entries()) {
-      if (gid === group.id) agyGroupByWindow.delete(winId);
+    if (group && typeof group.id === "number") {
+      removeCachedAgyGroup(group.id);
+    }
+  });
+}
+
+if (chrome.tabGroups?.onUpdated) {
+  chrome.tabGroups.onUpdated.addListener((group) => {
+    if (!group || typeof group.id !== "number") return;
+    if (isAgyGroup(group)) {
+      recordAgyGroup(group.windowId, group.id);
+    } else {
+      removeCachedAgyGroup(group.id);
     }
   });
 }
@@ -205,6 +301,8 @@ async function handleNativeMessage(msg) {
   }
   if (msg.type !== "request" || !msg.id) return;
 
+  await settingsReady;
+
   const { id, action, params = {} } = msg;
   if (action !== "status" && !controlEnabled) {
     addLog(action, false, "paused by user");
@@ -295,44 +393,214 @@ function summarizeTab(tab) {
   };
 }
 
-async function ensureTabInGroup(tab) {
-  if (!chrome.tabs?.group || !chrome.tabGroups?.update) return tab;
+async function getNormalWindowsInfo() {
+  let normalWindows = [];
+  let lastFocusedWindowId = null;
+  if (chrome.windows?.getAll) {
+    try {
+      normalWindows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+    } catch {
+      normalWindows = [];
+    }
+  }
+  if (chrome.windows?.getLastFocused) {
+    try {
+      const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+      if (lastFocused && typeof lastFocused.id === "number") {
+        lastFocusedWindowId = lastFocused.id;
+      }
+    } catch {}
+  }
+  if (lastFocusedWindowId === null) {
+    const focused = normalWindows.find((w) => w.focused);
+    if (focused) lastFocusedWindowId = focused.id;
+    else if (normalWindows.length > 0) lastFocusedWindowId = normalWindows[0].id;
+  }
+  const normalWindowIds = new Set(normalWindows.map((w) => w.id));
+  return { normalWindows, normalWindowIds, lastFocusedWindowId };
+}
+
+async function queryAllAgyGroups() {
+  if (!chrome.tabGroups?.query) return [];
   try {
-    let groupId = agyGroupByWindow.get(tab.windowId);
-    if (typeof groupId === "number") {
+    const allGroups = await chrome.tabGroups.query({});
+    return allGroups.filter(isAgyGroup);
+  } catch {
+    return [];
+  }
+}
+
+function sortAgyGroups(groups, preferredWindowId) {
+  return [...groups].sort((a, b) => {
+    const aPreferredWin = a.windowId === preferredWindowId ? 0 : 1;
+    const bPreferredWin = b.windowId === preferredWindowId ? 0 : 1;
+    if (aPreferredWin !== bPreferredWin) return aPreferredWin - bPreferredWin;
+
+    const aCached = a.id === preferredAgyGroupId || agyGroupByWindow.get(a.windowId) === a.id ? 0 : 1;
+    const bCached = b.id === preferredAgyGroupId || agyGroupByWindow.get(b.windowId) === b.id ? 0 : 1;
+    if (aCached !== bCached) return aCached - bCached;
+
+    const aExact = a.title === TAB_GROUP_TITLE && a.color === TAB_GROUP_COLOR ? 0 : 1;
+    const bExact = b.title === TAB_GROUP_TITLE && b.color === TAB_GROUP_COLOR ? 0 : 1;
+    if (aExact !== bExact) return aExact - bExact;
+
+    return a.id - b.id;
+  });
+}
+
+async function consolidateSameWindowAgyGroups(windowId, sameWindowGroups) {
+  if (!sameWindowGroups.length) return null;
+  const sorted = sortAgyGroups(sameWindowGroups, windowId);
+  const primary = sorted[0];
+  for (let i = 1; i < sorted.length; i++) {
+    const dup = sorted[i];
+    try {
+      const dupTabs = await chrome.tabs.query({ windowId, groupId: dup.id });
+      const tabIds = dupTabs.map((t) => t.id).filter((id) => typeof id === "number");
+      if (tabIds.length > 0) {
+        await chrome.tabs.group({ groupId: primary.id, tabIds });
+      }
+      removeCachedAgyGroup(dup.id);
+    } catch {
+      // Ignore transient errors if a duplicate group disappeared concurrently
+    }
+  }
+  recordAgyGroup(windowId, primary.id);
+  return primary;
+}
+
+async function findReusableAgyGroup(preferredWindowId = null) {
+  await hydrateGroupCache();
+  const { normalWindowIds, lastFocusedWindowId } = await getNormalWindowsInfo();
+  const effectivePreferredWin =
+    typeof preferredWindowId === "number" ? preferredWindowId : lastFocusedWindowId;
+
+  const allAgyGroups = await queryAllAgyGroups();
+  const eligibleGroups =
+    normalWindowIds.size > 0
+      ? allAgyGroups.filter((g) => normalWindowIds.has(g.windowId))
+      : allAgyGroups;
+
+  if (!eligibleGroups.length && !chrome.tabGroups?.query) {
+    const candidateIds = new Set();
+    if (typeof effectivePreferredWin === "number" && agyGroupByWindow.has(effectivePreferredWin)) {
+      candidateIds.add(agyGroupByWindow.get(effectivePreferredWin));
+    }
+    if (typeof preferredAgyGroupId === "number") candidateIds.add(preferredAgyGroupId);
+    for (const gid of agyGroupByWindow.values()) candidateIds.add(gid);
+
+    for (const gid of candidateIds) {
       try {
-        const existing = await chrome.tabGroups.get(groupId);
-        if (existing.windowId !== tab.windowId) {
-          agyGroupByWindow.delete(tab.windowId);
-          groupId = undefined;
+        const existing = await chrome.tabGroups.get(gid);
+        if (isAgyGroup(existing) && (normalWindowIds.size === 0 || normalWindowIds.has(existing.windowId))) {
+          eligibleGroups.push(existing);
+        } else {
+          removeCachedAgyGroup(gid);
         }
       } catch {
-        agyGroupByWindow.delete(tab.windowId);
-        groupId = undefined;
+        removeCachedAgyGroup(gid);
       }
     }
-    if (typeof groupId !== "number" && chrome.tabGroups.query) {
-      const groups = await chrome.tabGroups.query({ windowId: tab.windowId, title: TAB_GROUP_TITLE });
-      if (groups.length > 0) {
-        groupId = groups[0].id;
-        agyGroupByWindow.set(tab.windowId, groupId);
+  }
+
+  if (!eligibleGroups.length) {
+    for (const [, gid] of Array.from(agyGroupByWindow.entries())) {
+      removeCachedAgyGroup(gid);
+    }
+    return { group: null, targetWindowId: effectivePreferredWin };
+  }
+
+  const ranked = sortAgyGroups(eligibleGroups, effectivePreferredWin);
+  const chosenWindowId = ranked[0].windowId;
+  const sameWindowGroups = eligibleGroups.filter((g) => g.windowId === chosenWindowId);
+  const primary = await consolidateSameWindowAgyGroups(chosenWindowId, sameWindowGroups);
+  return { group: primary, targetWindowId: chosenWindowId };
+}
+
+async function ensureTabInGroupUnlocked(tab, preferredGroup = null) {
+  if (!chrome.tabs?.group || !chrome.tabGroups?.update) return tab;
+  try {
+    let groupId =
+      preferredGroup && preferredGroup.windowId === tab.windowId
+        ? preferredGroup.id
+        : undefined;
+
+    if (typeof groupId !== "number") {
+      const sameWindowAgy = (await queryAllAgyGroups()).filter((g) => g.windowId === tab.windowId);
+      if (sameWindowAgy.length > 0) {
+        const primary = await consolidateSameWindowAgyGroups(tab.windowId, sameWindowAgy);
+        groupId = primary?.id;
       }
     }
+
     if (typeof groupId === "number") {
-      await chrome.tabs.group({ groupId, tabIds: [tab.id] });
-    } else {
-      groupId = await chrome.tabs.group({ tabIds: [tab.id] });
-      await chrome.tabGroups.update(groupId, {
-        title: TAB_GROUP_TITLE,
-        color: TAB_GROUP_COLOR,
-        collapsed: false,
-      });
-      agyGroupByWindow.set(tab.windowId, groupId);
+      if (tab.groupId !== groupId) {
+        try {
+          await chrome.tabs.group({ groupId, tabIds: [tab.id] });
+        } catch {
+          removeCachedAgyGroup(groupId);
+          groupId = undefined;
+          const refreshed = (await queryAllAgyGroups()).filter((g) => g.windowId === tab.windowId);
+          if (refreshed.length > 0) {
+            const primary = await consolidateSameWindowAgyGroups(tab.windowId, refreshed);
+            if (primary) {
+              groupId = primary.id;
+              await chrome.tabs.group({ groupId, tabIds: [tab.id] });
+            }
+          }
+        }
+      }
     }
+
+    if (typeof groupId !== "number") {
+      groupId = await chrome.tabs.group({
+        tabIds: [tab.id],
+        createProperties: { windowId: tab.windowId },
+      });
+      try {
+        await chrome.tabGroups.update(groupId, {
+          title: TAB_GROUP_TITLE,
+          color: TAB_GROUP_COLOR,
+          collapsed: false,
+        });
+      } catch {
+        // Keep the created group even if Chrome rejects metadata edits on a saved group
+      }
+    }
+
+    recordAgyGroup(tab.windowId, groupId);
     return await chrome.tabs.get(tab.id);
   } catch {
     return tab;
   }
+}
+
+async function ensureTabInGroup(tab) {
+  return await withTabGroupLock(() => ensureTabInGroupUnlocked(tab));
+}
+
+async function createTabForNewTab(url, active, shouldGroup) {
+  if (!shouldGroup) {
+    return await chrome.tabs.create({ url, active });
+  }
+  return await withTabGroupLock(async () => {
+    let { group, targetWindowId } = await findReusableAgyGroup();
+    const createOpts = { url, active };
+    if (typeof targetWindowId === "number") {
+      createOpts.windowId = targetWindowId;
+    }
+
+    let tab;
+    try {
+      tab = await chrome.tabs.create(createOpts);
+    } catch {
+      if (group) removeCachedAgyGroup(group.id);
+      group = null;
+      tab = await chrome.tabs.create({ url, active });
+    }
+
+    return await ensureTabInGroupUnlocked(tab, group);
+  });
 }
 
 function normalizeKey(key) {
@@ -695,11 +963,8 @@ async function dispatchAction(action, params) {
 
     case "new_tab": {
       const url = params.url || "about:blank";
-      let tab = await chrome.tabs.create({ url, active: params.active === true });
       const shouldGroup = typeof params.grouped === "boolean" ? params.grouped : useTabGroup;
-      if (shouldGroup) {
-        tab = await ensureTabInGroup(tab);
-      }
+      const tab = await createTabForNewTab(url, params.active === true, shouldGroup);
       if (params.waitForLoad && url !== "about:blank") {
         const loaded = await waitForTabComplete(tab.id, params.timeoutMs || 15000);
         await showVisualCursor(tab.id, { kind: "idle" });

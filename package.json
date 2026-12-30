@@ -14,7 +14,7 @@
   },
   "scripts": {
     "icons": "node scripts/generate-icons.mjs",
-    "test": "node --test tests/bridge.test.mjs",
+    "test": "node --test tests/bridge.test.mjs tests/tab-group.test.mjs",
     "check": "node --check mcp-server.mjs && node --check host/native-host.mjs && node --check extension/background.js && node --check extension/popup.js && node --check scripts/generate-icons.mjs"
   }
 }

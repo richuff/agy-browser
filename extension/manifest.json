@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agy Browser Bridge",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Connect Google Antigravity directly to your everyday Chrome session via Native Messaging without remote-debugging confirmation popups.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnjbCBfIZEoAJovdLjQFxVIvbzOsMK56R+4QTc/+U0nK825N5jspRRGGR+mLyx3hLRlVgPOX6wzs8xbwG476AYr2fKfTHsdUX3p0HQEycXfj1rfS2aSgonwz1i8JjCpUqZ3xVSGDRW35SKv0AnWIZvj8iiiVsD3wWnSVSLkn6T3+kV4i+RIXNs72Q/64qxfDu/0D+XiesZ57x6ZUDIDwk1Zb6q6wl8BEphaPe0PPSfmizTyY4yaa1/85H/JfQedh2GK8CL0hfAJrqHaydqkA4yT+rpj4Rrua7TVEg1d/9O6/I4Mky5zjZOfeIWqU853Meuic5QwB8R78W2LTlKAYiiwIDAQAB",
   "permissions": [
